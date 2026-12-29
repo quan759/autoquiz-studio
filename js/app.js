@@ -278,15 +278,6 @@
       }
     });
 
-    // Load built-in Discrete Math sample
-    $('btnLoadSampleDiscreteMath').addEventListener('click', function () {
-      const sample = SampleQuizData.getDiscreteMathQuiz();
-      sample.id = 'sample_discrete_math_23';
-      saveQuizToLibrary(sample);
-      loadQuizIntoSetup(sample);
-      showToast('Đã nạp bộ đề Toán Rời Rạc (23 câu)!');
-    });
-
     $('btnClearLibrary').addEventListener('click', function () {
       localStorage.removeItem(STORAGE_LIBRARY_KEY);
       renderSavedLibrary();
