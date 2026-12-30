@@ -74,18 +74,22 @@
         <div class="input-tabs" role="tablist">
           <button class="input-tab active" data-input-tab="file" type="button" role="tab">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <span>Tải file lên (.PDF, .DOCX, .TXT, .JSON)</span>
+            <span>Tải file lên</span>
+          </button>
+          <button class="input-tab" data-input-tab="mix" type="button" role="tab">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+            <span>Mix nhiều đề (Gộp đề)</span>
           </button>
           <button class="input-tab" data-input-tab="paste" type="button" role="tab">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
-            <span>Dán văn bản trắc nghiệm</span>
+            <span>Dán văn bản</span>
           </button>
         </div>
 
         <!-- Tab 1: File Dropzone -->
         <div id="tabPanelFile" class="tab-panel active">
           <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Kéo thả hoặc chọn file trắc nghiệm">
-            <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.md,.json" hidden />
+            <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.md,.json" multiple hidden />
             <div class="dropzone-icon">
               <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -95,7 +99,7 @@
               </svg>
             </div>
             <h3>Kéo &amp; thả file đề trắc nghiệm vào đây</h3>
-            <p>hoặc <span class="link-highlight">nhấn để chọn file từ máy tính</span></p>
+            <p>hoặc <span class="link-highlight">nhấn để chọn file từ máy tính</span> (chọn nhiều file cùng lúc để tự động Mix đề)</p>
             <div class="format-pills">
               <span class="format-pill">PDF (có highlight / bảng)</span>
               <span class="format-pill">Word (.DOCX)</span>
@@ -114,6 +118,108 @@
               <div id="parseProgressBar" class="progress-fill" style="width: 0%"></div>
             </div>
             <p id="parseProgressDetail" class="parse-progress-detail">Đang khởi tạo bộ đọc...</p>
+          </div>
+        </div>
+
+        <!-- Tab 2: Multi-Exam Mixer (Mix nhiều đề) -->
+        <div id="tabPanelMix" class="tab-panel">
+          <div id="mixDropzone" class="dropzone dropzone-compact" tabindex="0" role="button" aria-label="Thêm nhiều file đề để Mix">
+            <input type="file" id="mixFileInput" accept=".pdf,.docx,.txt,.md,.json" multiple hidden />
+            <div class="mix-dropzone-inner">
+              <div class="dropzone-icon-sm">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 5v14M5 12h14"/>
+                </svg>
+              </div>
+              <div class="mix-dropzone-text">
+                <strong>Thêm các file đề cần Mix (.PDF, .DOCX, .TXT, .JSON)</strong>
+                <span>Kéo thả 2, 3 hoặc nhiều đề vào đây — hoặc nhấn để thêm từng file</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mix Parsing Progress -->
+          <div id="mixParseProgressBox" class="parse-progress hidden">
+            <div class="parse-progress-head">
+              <span id="mixParseProgressTitle" class="parse-progress-title">Đang đọc các file đề...</span>
+              <span id="mixParseProgressPercent" class="parse-progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="mixParseProgressBar" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <p id="mixParseProgressDetail" class="parse-progress-detail">Đang xử lý...</p>
+          </div>
+
+          <!-- Quick Add from Saved Library -->
+          <div id="mixSavedQuickBar" class="mix-saved-bar hidden">
+            <span class="mix-saved-label">Thêm nhanh từ đề đã lưu:</span>
+            <div id="mixSavedChips" class="mix-saved-chips"></div>
+          </div>
+
+          <!-- Empty State when 0 decks added -->
+          <div id="mixEmptyHint" class="mix-empty-hint">
+            Chưa có đề nào trong danh sách Mix. Hãy tải lên 2–3+ file đề (hoặc chọn từ đề đã lưu) để rút ngẫu nhiên bộ <strong>15 câu</strong>, <strong>30 câu</strong>... tổng hợp!
+          </div>
+
+          <!-- Mix Workspace (visible when >= 1 deck added) -->
+          <div id="mixWorkspace" class="mix-workspace hidden">
+            <div class="mix-list-header">
+              <div>
+                <strong>Các đề đang gộp (<span id="mixDeckCount">0</span> đề • Tổng <span id="mixTotalPoolCount">0</span> câu)</strong>
+              </div>
+              <button id="btnClearMixDecks" class="btn btn-ghost btn-sm text-danger" type="button">Xóa tất cả</button>
+            </div>
+
+            <div id="mixDecksList" class="mix-decks-list"></div>
+
+            <div class="mix-settings-box">
+              <div class="mix-setting-block">
+                <label class="config-label">Số lượng câu muốn lấy ra từ các đề trên</label>
+                <div class="mix-count-row">
+                  <div class="mix-preset-pills" id="mixPresetPills">
+                    <button type="button" class="pill" data-mix-count="10">10 câu</button>
+                    <button type="button" class="pill active" data-mix-count="15">15 câu</button>
+                    <button type="button" class="pill" data-mix-count="20">20 câu</button>
+                    <button type="button" class="pill" data-mix-count="30">30 câu</button>
+                    <button type="button" class="pill" data-mix-count="40">40 câu</button>
+                    <button type="button" class="pill" data-mix-count="50">50 câu</button>
+                    <button type="button" class="pill" data-mix-count="all">Lấy tất cả</button>
+                  </div>
+                  <div class="mix-custom-count-wrap">
+                    <span>Tùy chọn:</span>
+                    <input type="number" id="mixCustomCountInput" class="input input-sm-num" min="1" max="999" value="15" aria-label="Số lượng câu muốn lấy" />
+                    <span>câu</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-grid-2" style="margin-top:14px;">
+                <div>
+                  <label class="config-label" for="mixStrategySelect">Cách phân bổ câu hỏi giữa các đề</label>
+                  <select id="mixStrategySelect" class="select">
+                    <option value="balanced" selected>Chia đều số câu từ mỗi đề (Khuyên dùng)</option>
+                    <option value="random_pool">Bốc ngẫu nhiên trên toàn bộ ngân hàng câu</option>
+                    <option value="custom">Tự chỉnh số câu riêng cho từng đề ở trên</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="config-label" for="mixQuizTitleInput">Tên bộ đề sau khi Mix</label>
+                  <input type="text" id="mixQuizTitleInput" class="input" placeholder="VD: Đề tổng hợp (3 đề - 15 câu)" />
+                </div>
+              </div>
+
+              <div class="mix-bottom-bar">
+                <label class="switch-inline" style="color:var(--text-secondary)">
+                  <input type="checkbox" id="chkMixDedupe" checked />
+                  <span>Tự động loại bỏ câu hỏi bị trùng giữa các đề</span>
+                </label>
+
+                <button id="btnGenerateMixedQuiz" class="btn btn-primary" type="button">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>
+                  <span id="btnGenerateMixedLabel">Tạo đề Mix (15 câu)</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -212,6 +318,20 @@
             </label>
           </div>
 
+          <div id="setupMixRerollBox" class="mix-reroll-box hidden">
+            <div class="mix-reroll-head">
+              <strong>Bộ đề Mix tổng hợp</strong>
+              <span id="setupMixPoolSummary" class="text-muted text-sm"></span>
+            </div>
+            <div class="mix-reroll-controls">
+              <label for="setupMixCountInput" class="text-sm">Số câu:</label>
+              <input type="number" id="setupMixCountInput" class="input input-sm-num" min="1" max="999" value="15" />
+              <button id="btnRerollMixedQuiz" class="btn btn-outline btn-sm" type="button" style="flex:1">
+                Bốc bộ câu mới
+              </button>
+            </div>
+          </div>
+
           <div id="missingAnswersWarning" class="alert alert-warning hidden">
             <strong>Lưu ý:</strong> Có <span id="missingAnswersCount">0</span> câu chưa có đáp án đúng. Bạn có thể bấm chọn đáp án ở danh sách bên phải hoặc dùng nút <em>"Nhập nhanh bảng đáp án"</em>.
           </div>
@@ -270,6 +390,7 @@
               <div class="quiz-q-meta">
                 <span id="quizQuestionCounter" class="badge badge-primary">Câu 1 / 23</span>
                 <span id="quizOriginalCode" class="badge badge-subtle">Mã: 1.2</span>
+                <span id="quizSourceDeckBadge" class="badge badge-subtle hidden"></span>
               </div>
               <div class="quiz-card-tools">
                 <button id="btnViewPdfCrop" class="btn btn-ghost btn-sm hidden" type="button" title="Xem hình chụp đề gốc từ trang PDF">
@@ -390,6 +511,9 @@
           <div class="result-actions">
             <button id="btnRetryWrongOnly" class="btn btn-accent hidden" type="button">
               Ôn lại các câu sai (<span id="retryWrongBtnCount">0</span>)
+            </button>
+            <button id="btnRerollFromResult" class="btn btn-accent hidden" type="button">
+              Bốc bộ câu mới từ các đề gốc
             </button>
             <button id="btnRetryAll" class="btn btn-primary" type="button">
               Làm lại toàn bộ đề
