@@ -24,8 +24,18 @@
   /* ---------------- APPLICATION STATE ---------------- */
   const state = {
     currentView: 'home', // 'home' | 'setup' | 'quiz' | 'result'
-    activeQuiz: null,    // { id, title, sourceType, questions: [...] }
+    activeQuiz: null,    // { id, title, sourceType, isMixed, questions: [...] }
     editingQuestionIdx: -1,
+
+    // Multi-Exam Mixer Builder State
+    mixBuilder: {
+      decks: [],           // [{ uid, title, sourceType, questions, customTake }]
+      takeAll: false,
+      targetCount: 15,
+      strategy: 'balanced', // 'balanced' | 'random_pool' | 'custom'
+      dedupe: true
+    },
+    activeMixContext: null, // Retained source pool so user can re-roll new 15/30-question sets anytime
 
     // Active Quiz Session
     session: {
@@ -84,6 +94,19 @@
 
     if (viewName === 'home') {
       renderSavedLibrary();
+      renderMixWorkspace();
+    }
+  }
+
+  function activateHomeTab(target) {
+    document.querySelectorAll('.input-tab').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-input-tab') === target);
+    });
+    $('tabPanelFile').classList.toggle('active', target === 'file');
+    $('tabPanelMix').classList.toggle('active', target === 'mix');
+    $('tabPanelPaste').classList.toggle('active', target === 'paste');
+    if (target === 'mix') {
+      renderMixWorkspace();
     }
   }
 
@@ -119,19 +142,21 @@
           id: q.id,
           code: q.code,
           stemText: q.stemText,
-          stemHtml: q.stemHtml.replace(/<img[^>]+src="data:image[^"]+"[^>]*>/gi, ''),
+          stemHtml: (q.stemHtml || '').replace(/<img[^>]+src="data:image[^"]+"[^>]*>/gi, ''),
           hasTable: q.hasTable,
           options: q.options,
           correctIndex: q.correctIndex,
           answerSource: q.answerSource,
-          explanation: q.explanation || ''
+          explanation: q.explanation || '',
+          sourceDeckTitle: q.sourceDeckTitle || ''
         };
       });
 
       const entry = {
-        id: quiz.id || ('quiz_' + Date.now()),
+        id: quiz.id || ('quiz_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
         title: quiz.title,
         sourceType: quiz.sourceType || 'FILE',
+        isMixed: Boolean(quiz.isMixed),
         updatedAt: Date.now(),
         lastScore: quiz.lastScore || null,
         questions: lightweightQuestions
@@ -150,7 +175,7 @@
         list.splice(existingIdx, 1);
       }
       list.unshift(entry);
-      localStorage.setItem(STORAGE_LIBRARY_KEY, JSON.stringify(list.slice(0, 12)));
+      localStorage.setItem(STORAGE_LIBRARY_KEY, JSON.stringify(list.slice(0, 15)));
     } catch (e) {
       // Ignore storage quota errors gracefully
     }
@@ -187,16 +212,24 @@
         '</div>' +
         '<div class="library-card-actions">' +
           '<button class="btn btn-primary btn-sm btn-open-saved" type="button" style="flex:1">Mở đề</button>' +
+          '<button class="btn btn-outline btn-sm btn-add-to-mix" type="button" title="Đưa đề này vào danh sách Mix nhiều đề">+ Mix</button>' +
           '<button class="btn btn-ghost btn-sm text-danger btn-del-saved" type="button" title="Xóa">✕</button>' +
         '</div>';
 
       card.querySelector('.btn-open-saved').addEventListener('click', function () {
+        state.activeMixContext = null;
         loadQuizIntoSetup(JSON.parse(JSON.stringify(item)));
+      });
+      card.querySelector('.btn-add-to-mix').addEventListener('click', function () {
+        addParsedDeckToMixer(JSON.parse(JSON.stringify(item)));
+        activateHomeTab('mix');
+        showToast('Đã thêm "' + item.title + '" vào danh sách Mix!');
       });
       card.querySelector('.btn-del-saved').addEventListener('click', function () {
         const filtered = loadLibrary().filter(function (x) { return x.id !== item.id; });
         localStorage.setItem(STORAGE_LIBRARY_KEY, JSON.stringify(filtered));
         renderSavedLibrary();
+        renderMixSavedQuickBar();
       });
 
       grid.appendChild(card);
@@ -205,15 +238,10 @@
 
   /* ---------------- UPLOAD & PARSE HANDLERS ---------------- */
   function initUploadHandlers() {
-    // Tab switching (File vs Paste)
+    // Tab switching (File vs Mix vs Paste)
     document.querySelectorAll('.input-tab').forEach(function (tabBtn) {
       tabBtn.addEventListener('click', function () {
-        const target = tabBtn.getAttribute('data-input-tab');
-        document.querySelectorAll('.input-tab').forEach(function (b) {
-          b.classList.toggle('active', b === tabBtn);
-        });
-        $('tabPanelFile').classList.toggle('active', target === 'file');
-        $('tabPanelPaste').classList.toggle('active', target === 'paste');
+        activateHomeTab(tabBtn.getAttribute('data-input-tab'));
       });
     });
 
@@ -248,13 +276,21 @@
 
     dropzone.addEventListener('drop', function (e) {
       const files = e.dataTransfer && e.dataTransfer.files;
-      if (files && files.length > 0) {
+      if (!files || !files.length) return;
+      if (files.length >= 2) {
+        activateHomeTab('mix');
+        handleMixFilesSelected(Array.from(files));
+      } else {
         handleFileSelected(files[0]);
       }
     });
 
     fileInput.addEventListener('change', function () {
-      if (fileInput.files && fileInput.files.length > 0) {
+      if (!fileInput.files || !fileInput.files.length) return;
+      if (fileInput.files.length >= 2) {
+        activateHomeTab('mix');
+        handleMixFilesSelected(Array.from(fileInput.files));
+      } else {
         handleFileSelected(fileInput.files[0]);
       }
     });
@@ -270,6 +306,7 @@
       try {
         const quiz = QuizParser.parsePlainTextQuiz(raw, customTitle, 'VĂN BẢN');
         quiz.id = 'quiz_' + Date.now();
+        state.activeMixContext = null;
         saveQuizToLibrary(quiz);
         loadQuizIntoSetup(quiz);
         showToast('Đã tạo ' + quiz.questions.length + ' câu hỏi thành công!');
@@ -281,8 +318,11 @@
     $('btnClearLibrary').addEventListener('click', function () {
       localStorage.removeItem(STORAGE_LIBRARY_KEY);
       renderSavedLibrary();
+      renderMixSavedQuickBar();
       showToast('Đã xóa lịch sử đề đã lưu.');
     });
+
+    initMixerControls();
   }
 
   async function handleFileSelected(file) {
@@ -306,6 +346,7 @@
       });
 
       parsed.id = 'quiz_' + Date.now();
+      state.activeMixContext = null;
       saveQuizToLibrary(parsed);
 
       setTimeout(function () {
@@ -318,6 +359,510 @@
       progressBox.classList.add('hidden');
       alert(err.message || 'Có lỗi xảy ra khi đọc file này.');
     }
+  }
+
+  /* ---------------- MULTI-EXAM MIXER (MIX NHIỀU ĐỀ) ---------------- */
+  function initMixerControls() {
+    const mixDropzone = $('mixDropzone');
+    const mixFileInput = $('mixFileInput');
+
+    mixDropzone.addEventListener('click', function () {
+      mixFileInput.value = '';
+      mixFileInput.click();
+    });
+    mixDropzone.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        mixFileInput.click();
+      }
+    });
+
+    ['dragenter', 'dragover'].forEach(function (evt) {
+      mixDropzone.addEventListener(evt, function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        mixDropzone.classList.add('dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach(function (evt) {
+      mixDropzone.addEventListener(evt, function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        mixDropzone.classList.remove('dragover');
+      });
+    });
+
+    mixDropzone.addEventListener('drop', function (e) {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length > 0) {
+        handleMixFilesSelected(Array.from(files));
+      }
+    });
+
+    mixFileInput.addEventListener('change', function () {
+      if (mixFileInput.files && mixFileInput.files.length > 0) {
+        handleMixFilesSelected(Array.from(mixFileInput.files));
+      }
+    });
+
+    // Preset question count pills (10, 15, 20, 30, 40, 50, all)
+    document.querySelectorAll('#mixPresetPills .pill').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const val = btn.getAttribute('data-mix-count');
+        if (val === 'all') {
+          state.mixBuilder.takeAll = true;
+        } else {
+          state.mixBuilder.takeAll = false;
+          state.mixBuilder.targetCount = Math.max(1, Number(val) || 15);
+          $('mixCustomCountInput').value = String(state.mixBuilder.targetCount);
+        }
+        if (state.mixBuilder.strategy === 'custom') {
+          state.mixBuilder.strategy = 'balanced';
+          $('mixStrategySelect').value = 'balanced';
+        }
+        syncMixCountControls();
+        renderMixDecksList();
+      });
+    });
+
+    $('mixCustomCountInput').addEventListener('input', function () {
+      const num = Math.max(1, parseInt($('mixCustomCountInput').value, 10) || 1);
+      state.mixBuilder.takeAll = false;
+      state.mixBuilder.targetCount = num;
+      if (state.mixBuilder.strategy === 'custom') {
+        state.mixBuilder.strategy = 'balanced';
+        $('mixStrategySelect').value = 'balanced';
+      }
+      syncMixCountControls();
+      renderMixDecksList();
+    });
+
+    $('mixStrategySelect').addEventListener('change', function () {
+      state.mixBuilder.strategy = $('mixStrategySelect').value;
+      if (state.mixBuilder.strategy === 'custom') {
+        // Seed customTake values from current balanced quotas so it starts sensible
+        const quotas = previewCurrentDeckQuotas();
+        state.mixBuilder.decks.forEach(function (d, idx) {
+          d.customTake = quotas[idx] || Math.min(5, d.questions.length);
+        });
+      }
+      syncMixCountControls();
+      renderMixDecksList();
+    });
+
+    $('chkMixDedupe').addEventListener('change', function () {
+      state.mixBuilder.dedupe = $('chkMixDedupe').checked;
+      syncMixCountControls();
+      renderMixDecksList();
+    });
+
+    $('btnClearMixDecks').addEventListener('click', function () {
+      state.mixBuilder.decks = [];
+      $('mixQuizTitleInput').value = '';
+      renderMixWorkspace();
+    });
+
+    $('btnGenerateMixedQuiz').addEventListener('click', function () {
+      if (!state.mixBuilder.decks.length) {
+        showToast('Hãy thêm ít nhất 1 đề vào danh sách Mix!');
+        return;
+      }
+      const customTitle = $('mixQuizTitleInput').value.trim();
+      const ctx = {
+        decks: JSON.parse(JSON.stringify(state.mixBuilder.decks)),
+        takeAll: state.mixBuilder.takeAll,
+        targetCount: state.mixBuilder.targetCount,
+        strategy: state.mixBuilder.strategy,
+        dedupe: state.mixBuilder.dedupe,
+        baseTitle: customTitle
+      };
+      const mixedQuiz = buildMixedQuizFromContext(ctx);
+      if (!mixedQuiz || !mixedQuiz.questions.length) {
+        showToast('Không rút được câu hỏi nào từ cấu hình hiện tại.');
+        return;
+      }
+      state.activeMixContext = ctx;
+      saveQuizToLibrary(mixedQuiz);
+      loadQuizIntoSetup(mixedQuiz);
+      showToast('Đã tạo đề Mix gồm ' + mixedQuiz.questions.length + ' câu từ ' + ctx.decks.length + ' đề!');
+    });
+  }
+
+  async function handleMixFilesSelected(filesArray) {
+    if (!filesArray || !filesArray.length) return;
+    const progressBox = $('mixParseProgressBox');
+    const progressBar = $('mixParseProgressBar');
+    const progressPct = $('mixParseProgressPercent');
+    const progressDetail = $('mixParseProgressDetail');
+    const progressTitle = $('mixParseProgressTitle');
+
+    progressBox.classList.remove('hidden');
+    let addedDecks = 0;
+    const errors = [];
+
+    for (let i = 0; i < filesArray.length; i++) {
+      const f = filesArray[i];
+      progressTitle.textContent = 'Đang đọc đề (' + (i + 1) + '/' + filesArray.length + '): ' + f.name;
+      try {
+        const parsed = await QuizParser.parseQuizFile(f, function (filePct, msg) {
+          const overall = Math.round(((i + filePct / 100) / filesArray.length) * 100);
+          progressBar.style.width = overall + '%';
+          progressPct.textContent = overall + '%';
+          if (msg) progressDetail.textContent = msg;
+        });
+        parsed.id = 'quiz_' + Date.now() + '_' + i;
+        saveQuizToLibrary(parsed);
+        addParsedDeckToMixer(parsed);
+        addedDecks++;
+      } catch (err) {
+        errors.push(f.name + ': ' + (err.message || 'Lỗi đọc file'));
+      }
+    }
+
+    progressBox.classList.add('hidden');
+    renderSavedLibrary();
+    renderMixWorkspace();
+
+    if (addedDecks > 0) {
+      showToast('Đã nạp ' + addedDecks + ' đề vào danh sách Mix!');
+    }
+    if (errors.length > 0) {
+      alert('Một số file không thể đọc:\n- ' + errors.join('\n- '));
+    }
+  }
+
+  function addParsedDeckToMixer(parsedQuiz) {
+    if (!parsedQuiz || !parsedQuiz.questions || !parsedQuiz.questions.length) return;
+    const uid = 'mixdeck_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    state.mixBuilder.decks.push({
+      uid: uid,
+      sourceId: parsedQuiz.id || uid,
+      title: parsedQuiz.title || ('Đề ' + (state.mixBuilder.decks.length + 1)),
+      sourceType: parsedQuiz.sourceType || 'FILE',
+      questions: parsedQuiz.questions,
+      customTake: Math.min(5, parsedQuiz.questions.length)
+    });
+  }
+
+  function renderMixSavedQuickBar() {
+    const list = loadLibrary();
+    const bar = $('mixSavedQuickBar');
+    const chips = $('mixSavedChips');
+    const inMixTitles = {};
+    state.mixBuilder.decks.forEach(function (d) { inMixTitles[d.title] = true; });
+
+    const available = list.filter(function (item) {
+      return !item.isMixed && !inMixTitles[item.title];
+    });
+
+    if (!available.length) {
+      bar.classList.add('hidden');
+      return;
+    }
+
+    bar.classList.remove('hidden');
+    chips.innerHTML = '';
+    available.slice(0, 8).forEach(function (item) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mix-saved-chip';
+      btn.innerHTML = '+ ' + QuizParser.escapeHtml(item.title) + ' <span class="text-muted">(' + item.questions.length + ')</span>';
+      btn.addEventListener('click', function () {
+        addParsedDeckToMixer(JSON.parse(JSON.stringify(item)));
+        renderMixWorkspace();
+      });
+      chips.appendChild(btn);
+    });
+  }
+
+  function renderMixWorkspace() {
+    renderMixSavedQuickBar();
+    const decks = state.mixBuilder.decks;
+    $('mixEmptyHint').classList.toggle('hidden', decks.length > 0);
+    $('mixWorkspace').classList.toggle('hidden', decks.length === 0);
+    if (!decks.length) return;
+
+    syncMixCountControls();
+    renderMixDecksList();
+  }
+
+  function getQuestionFingerprint(q) {
+    const stemClean = String(q.stemHtml || q.stemText || '')
+      .replace(/<[^>]+>/g, ' ')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+    const optsClean = (q.options || [])
+      .map(function (o) { return String(o.text || '').toLowerCase().replace(/\s+/g, ' ').trim(); })
+      .join('|');
+    return stemClean + '||' + optsClean;
+  }
+
+  function buildDeduplicatedDeckPools(decks, dedupeEnabled) {
+    if (!dedupeEnabled) {
+      return decks.map(function (d) { return d.questions.slice(); });
+    }
+    // Group occurrences by fingerprint so shared questions get assigned fairly to smaller pools
+    const seenMap = {}; // fp -> [ { deckIdx, q } ]
+    const order = [];
+    decks.forEach(function (d, dIdx) {
+      const localSeen = {};
+      d.questions.forEach(function (q) {
+        const fp = getQuestionFingerprint(q);
+        if (localSeen[fp]) return; // Dedupe within same deck too
+        localSeen[fp] = true;
+        if (!seenMap[fp]) {
+          seenMap[fp] = [];
+          order.push(fp);
+        }
+        seenMap[fp].push({ deckIdx: dIdx, q: q });
+      });
+    });
+
+    const pools = decks.map(function () { return []; });
+    // Assign unique questions first, then shared questions to whichever eligible deck currently has fewer items
+    order.forEach(function (fp) {
+      const candidates = seenMap[fp];
+      if (candidates.length === 1) {
+        pools[candidates[0].deckIdx].push(candidates[0].q);
+      }
+    });
+    order.forEach(function (fp) {
+      const candidates = seenMap[fp];
+      if (candidates.length > 1) {
+        candidates.sort(function (a, b) {
+          return pools[a.deckIdx].length - pools[b.deckIdx].length;
+        });
+        pools[candidates[0].deckIdx].push(candidates[0].q);
+      }
+    });
+    return pools;
+  }
+
+  function computeBalancedQuotas(capacities, targetTotal, randomizeRemainder) {
+    const n = capacities.length;
+    const totalAvail = capacities.reduce(function (a, b) { return a + b; }, 0);
+    if (targetTotal >= totalAvail) {
+      return capacities.slice();
+    }
+
+    const quotas = new Array(n).fill(0);
+    let remaining = Math.max(0, targetTotal);
+    let active = [];
+    for (let i = 0; i < n; i++) {
+      if (capacities[i] > 0) active.push(i);
+    }
+
+    while (remaining > 0 && active.length > 0) {
+      const share = Math.floor(remaining / active.length);
+      if (share === 0) {
+        const order = randomizeRemainder ? shuffleArray(active) : active.slice();
+        for (let k = 0; k < remaining && k < order.length; k++) {
+          quotas[order[k]]++;
+        }
+        remaining = 0;
+        break;
+      }
+
+      const constrained = active.filter(function (idx) {
+        return (capacities[idx] - quotas[idx]) <= share;
+      });
+
+      if (constrained.length > 0) {
+        constrained.forEach(function (idx) {
+          const capLeft = capacities[idx] - quotas[idx];
+          quotas[idx] += capLeft;
+          remaining -= capLeft;
+        });
+        active = active.filter(function (idx) {
+          return capacities[idx] > quotas[idx];
+        });
+      } else {
+        active.forEach(function (idx) {
+          quotas[idx] += share;
+        });
+        remaining -= share * active.length;
+        if (remaining > 0) {
+          const order = randomizeRemainder ? shuffleArray(active) : active.slice();
+          for (let k = 0; k < remaining && k < order.length; k++) {
+            quotas[order[k]]++;
+          }
+          remaining = 0;
+        }
+        break;
+      }
+    }
+
+    return quotas;
+  }
+
+  function previewCurrentDeckQuotas() {
+    const mb = state.mixBuilder;
+    const pools = buildDeduplicatedDeckPools(mb.decks, mb.dedupe);
+    const caps = pools.map(function (p) { return p.length; });
+    const totalAvail = caps.reduce(function (a, b) { return a + b; }, 0);
+    const desired = mb.takeAll ? totalAvail : Math.min(mb.targetCount, totalAvail);
+    return computeBalancedQuotas(caps, desired, false);
+  }
+
+  function syncMixCountControls() {
+    const mb = state.mixBuilder;
+    const pools = buildDeduplicatedDeckPools(mb.decks, mb.dedupe);
+    const totalUnique = pools.reduce(function (acc, p) { return acc + p.length; }, 0);
+
+    $('mixDeckCount').textContent = String(mb.decks.length);
+    $('mixTotalPoolCount').textContent = String(totalUnique);
+
+    let effectiveTotal = 0;
+    if (mb.strategy === 'custom') {
+      effectiveTotal = mb.decks.reduce(function (acc, d, idx) {
+        const cap = pools[idx] ? pools[idx].length : d.questions.length;
+        return acc + Math.min(Math.max(0, Number(d.customTake) || 0), cap);
+      }, 0);
+      $('mixCustomCountInput').value = String(effectiveTotal);
+    } else if (mb.takeAll) {
+      effectiveTotal = totalUnique;
+      $('mixCustomCountInput').value = String(totalUnique);
+    } else {
+      effectiveTotal = Math.min(mb.targetCount, totalUnique);
+    }
+
+    document.querySelectorAll('#mixPresetPills .pill').forEach(function (btn) {
+      const val = btn.getAttribute('data-mix-count');
+      if (mb.strategy === 'custom') {
+        btn.classList.remove('active');
+      } else if (val === 'all') {
+        btn.classList.toggle('active', mb.takeAll);
+      } else {
+        btn.classList.toggle('active', !mb.takeAll && Number(val) === mb.targetCount);
+      }
+    });
+
+    $('btnGenerateMixedLabel').textContent = 'Tạo đề Mix (' + effectiveTotal + ' câu)';
+  }
+
+  function renderMixDecksList() {
+    const mb = state.mixBuilder;
+    const listEl = $('mixDecksList');
+    listEl.innerHTML = '';
+
+    const pools = buildDeduplicatedDeckPools(mb.decks, mb.dedupe);
+    const balancedQuotas = previewCurrentDeckQuotas();
+
+    mb.decks.forEach(function (deck, idx) {
+      const uniqueCap = pools[idx].length;
+      const ansCount = deck.questions.filter(function (q) { return q.correctIndex >= 0; }).length;
+
+      let quotaUi = '';
+      if (mb.strategy === 'custom') {
+        const clampedVal = Math.min(Math.max(0, Number(deck.customTake) || 0), uniqueCap);
+        quotaUi =
+          '<label class="text-sm text-muted">Lấy:</label>' +
+          '<input type="number" class="input input-sm-num mix-per-deck-input" min="0" max="' + uniqueCap + '" value="' + clampedVal + '" />' +
+          '<span class="text-sm text-muted">/ ' + uniqueCap + ' câu</span>';
+      } else if (mb.strategy === 'balanced') {
+        quotaUi = '<span class="badge badge-primary">→ Lấy ' + balancedQuotas[idx] + ' câu</span>';
+      } else {
+        quotaUi = '<span class="badge badge-subtle">Ngẫu nhiên chung</span>';
+      }
+
+      const row = document.createElement('div');
+      row.className = 'mix-deck-row';
+      row.innerHTML =
+        '<div class="mix-deck-info">' +
+          '<span class="badge badge-subtle">Đề ' + (idx + 1) + '</span>' +
+          '<div>' +
+            '<div class="mix-deck-title">' + QuizParser.escapeHtml(deck.title) + '</div>' +
+            '<div class="mix-deck-sub">' + deck.questions.length + ' câu gốc' +
+              (uniqueCap !== deck.questions.length ? ' (' + uniqueCap + ' câu không trùng)' : '') +
+              ' • ' + ansCount + ' câu có đáp án</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="mix-deck-controls">' +
+          quotaUi +
+          '<button type="button" class="btn btn-ghost btn-sm text-danger btn-remove-mix-deck" title="Bỏ đề này">✕</button>' +
+        '</div>';
+
+      const perInput = row.querySelector('.mix-per-deck-input');
+      if (perInput) {
+        perInput.addEventListener('input', function () {
+          const v = Math.min(Math.max(0, parseInt(perInput.value, 10) || 0), uniqueCap);
+          deck.customTake = v;
+          syncMixCountControls();
+        });
+      }
+
+      row.querySelector('.btn-remove-mix-deck').addEventListener('click', function () {
+        mb.decks.splice(idx, 1);
+        renderMixWorkspace();
+      });
+
+      listEl.appendChild(row);
+    });
+  }
+
+  function buildMixedQuizFromContext(ctx, overrideCount) {
+    const pools = buildDeduplicatedDeckPools(ctx.decks, ctx.dedupe);
+    const caps = pools.map(function (p) { return p.length; });
+    const totalAvail = caps.reduce(function (a, b) { return a + b; }, 0);
+    if (totalAvail === 0) return null;
+
+    let selected = [];
+
+    if (typeof overrideCount === 'number' && overrideCount > 0) {
+      ctx.takeAll = false;
+      ctx.targetCount = overrideCount;
+      if (ctx.strategy === 'custom') ctx.strategy = 'balanced';
+    }
+
+    if (ctx.strategy === 'custom') {
+      ctx.decks.forEach(function (deck, idx) {
+        const take = Math.min(Math.max(0, Number(deck.customTake) || 0), pools[idx].length);
+        const picked = shuffleArray(pools[idx]).slice(0, take);
+        picked.forEach(function (q) {
+          selected.push(cloneQuestionWithSource(q, deck.title));
+        });
+      });
+    } else if (ctx.strategy === 'random_pool') {
+      const combined = [];
+      ctx.decks.forEach(function (deck, idx) {
+        pools[idx].forEach(function (q) {
+          combined.push(cloneQuestionWithSource(q, deck.title));
+        });
+      });
+      const desired = ctx.takeAll ? combined.length : Math.min(ctx.targetCount, combined.length);
+      selected = shuffleArray(combined).slice(0, desired);
+    } else {
+      // 'balanced': Equal / fair quota from each exam!
+      const desired = ctx.takeAll ? totalAvail : Math.min(ctx.targetCount, totalAvail);
+      const quotas = computeBalancedQuotas(caps, desired, true);
+      ctx.decks.forEach(function (deck, idx) {
+        const picked = shuffleArray(pools[idx]).slice(0, quotas[idx]);
+        picked.forEach(function (q) {
+          selected.push(cloneQuestionWithSource(q, deck.title));
+        });
+      });
+    }
+
+    selected = shuffleArray(selected);
+
+    const autoTitle = ctx.baseTitle ||
+      ('Đề tổng hợp (' + ctx.decks.length + ' đề - ' + selected.length + ' câu)');
+
+    return {
+      id: 'quiz_mix_' + Date.now(),
+      title: autoTitle,
+      sourceType: 'MIX ' + ctx.decks.length + ' ĐỀ',
+      isMixed: true,
+      questions: selected
+    };
+  }
+
+  function cloneQuestionWithSource(q, deckTitle) {
+    const copy = JSON.parse(JSON.stringify(q));
+    copy.id = 'qmix_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    copy.sourceDeckTitle = deckTitle;
+    return copy;
   }
 
   /* ---------------- VIEW 2: SETUP & INSPECTOR ---------------- */
@@ -337,6 +882,20 @@
     const withAnswer = quiz.questions.filter(function (q) { return q.correctIndex >= 0; }).length;
     const missing = total - withAnswer;
     const tableCount = quiz.questions.filter(function (q) { return q.hasTable; }).length;
+
+    // Show or hide Mix Re-roll box
+    const rerollBox = $('setupMixRerollBox');
+    if (quiz.isMixed && state.activeMixContext && state.activeMixContext.decks.length > 0) {
+      const pools = buildDeduplicatedDeckPools(state.activeMixContext.decks, state.activeMixContext.dedupe);
+      const bankSize = pools.reduce(function (a, p) { return a + p.length; }, 0);
+      rerollBox.classList.remove('hidden');
+      $('setupMixPoolSummary').textContent =
+        'Trích từ ' + state.activeMixContext.decks.length + ' đề gốc (Ngân hàng: ' + bankSize + ' câu)';
+      $('setupMixCountInput').value = String(total);
+      $('setupMixCountInput').max = String(bankSize);
+    } else {
+      rerollBox.classList.add('hidden');
+    }
 
     // Count answer detection method breakdown
     const sourceCounts = {};
@@ -386,6 +945,10 @@
         ? '<span class="badge badge-success">Đáp án: ' + String.fromCharCode(65 + q.correctIndex) + ' (' + (ANSWER_SOURCE_LABELS[q.answerSource] || 'Đã có') + ')</span>'
         : '<span class="badge badge-warning">Chưa chọn đáp án</span>';
 
+      const deckBadge = q.sourceDeckTitle
+        ? '<span class="badge badge-subtle">Đề gốc: ' + QuizParser.escapeHtml(q.sourceDeckTitle) + '</span>'
+        : '';
+
       let optsHtml = '<div class="preview-opts-grid">';
       q.options.forEach(function (opt, oIdx) {
         const letter = String.fromCharCode(65 + oIdx);
@@ -402,6 +965,7 @@
         '<div class="preview-q-head">' +
           '<div class="preview-q-badges">' +
             '<span class="badge badge-primary">Câu ' + (qIdx + 1) + (q.code && String(q.code) !== String(qIdx + 1) ? ' (Mã ' + QuizParser.escapeHtml(q.code) + ')' : '') + '</span>' +
+            deckBadge +
             srcLabel +
           '</div>' +
           '<div class="preview-q-actions">' +
@@ -455,6 +1019,20 @@
       }
     });
 
+    // Re-roll new random subset from activeMixContext right in Setup
+    $('btnRerollMixedQuiz').addEventListener('click', function () {
+      if (!state.activeMixContext) return;
+      const newCount = Math.max(1, parseInt($('setupMixCountInput').value, 10) || 15);
+      const rerolled = buildMixedQuizFromContext(state.activeMixContext, newCount);
+      if (!rerolled) return;
+      rerolled.id = state.activeQuiz ? state.activeQuiz.id : rerolled.id;
+      state.activeQuiz = rerolled;
+      $('setupQuizTitleInput').value = rerolled.title;
+      saveQuizToLibrary(rerolled);
+      refreshSetupInspector();
+      showToast('Đã bốc ngẫu nhiên bộ mới gồm ' + rerolled.questions.length + ' câu!');
+    });
+
     // Mode radio cards
     document.querySelectorAll('input[name="quizMode"]').forEach(function (radio) {
       radio.addEventListener('change', function () {
@@ -482,7 +1060,8 @@
             hasTable: q.hasTable,
             options: q.options,
             correctIndex: q.correctIndex,
-            explanation: q.explanation || ''
+            explanation: q.explanation || '',
+            sourceDeckTitle: q.sourceDeckTitle || ''
           };
         })
       };
@@ -636,7 +1215,6 @@
       });
     } else {
       const target = quiz.questions[state.editingQuestionIdx];
-      // Preserve embedded HTML tables/figures if stemText was edited
       const preservedTables = (target.stemHtml.match(/<div class="table-scroll-wrap">[\s\S]*?<\/div>|<img[^>]*>/gi) || []).join('');
       target.code = code;
       target.stemText = stemText;
@@ -687,7 +1265,6 @@
       });
 
       if (shuffleOpt && indexedOpts.length >= 2) {
-        // Keep "Các phương án khác đều sai/đúng" pinned at the bottom!
         const last = indexedOpts[indexedOpts.length - 1];
         if (isPinnedTailOption(last.text)) {
           const head = shuffleArray(indexedOpts.slice(0, -1));
@@ -702,6 +1279,7 @@
       return {
         sourceId: q.id,
         code: q.code,
+        sourceDeckTitle: q.sourceDeckTitle || '',
         stemHtml: q.stemHtml,
         options: indexedOpts.map(function (o) { return o.text; }),
         correctIndex: newCorrectIdx,
@@ -785,6 +1363,14 @@
     $('quizOriginalCode').classList.toggle('hidden', !showCode);
     if (showCode) {
       $('quizOriginalCode').textContent = 'Mã câu: ' + item.code;
+    }
+
+    const deckBadge = $('quizSourceDeckBadge');
+    if (deckBadge) {
+      deckBadge.classList.toggle('hidden', !item.sourceDeckTitle);
+      if (item.sourceDeckTitle) {
+        deckBadge.textContent = 'Đề: ' + item.sourceDeckTitle;
+      }
     }
 
     // PDF Stem Snapshot Toggle
@@ -879,7 +1465,6 @@
     const item = s.items[s.currentIndex];
     if (!item) return;
 
-    // In practice mode, lock once answered (unless question has no answer key)
     if (s.mode === 'practice' && item.selectedIndex !== -1 && item.correctIndex >= 0) {
       return;
     }
@@ -1102,6 +1687,10 @@
     retryWrongBtn.classList.toggle('hidden', wrongOrSkippedCount === 0);
     $('retryWrongBtnCount').textContent = String(wrongOrSkippedCount);
 
+    // Re-roll new mixed set button on Result view
+    const canRerollMix = Boolean(state.activeQuiz && state.activeQuiz.isMixed && state.activeMixContext);
+    $('btnRerollFromResult').classList.toggle('hidden', !canRerollMix);
+
     s.resultFilter = 'all';
     document.querySelectorAll('#resultFilterPills .pill').forEach(function (p) {
       p.classList.toggle('active', p.getAttribute('data-res-filter') === 'all');
@@ -1131,6 +1720,10 @@
       else if (isWrong) statusBadge = '<span class="badge" style="background:var(--danger-soft);color:var(--danger);border:1px solid var(--danger-border)">Sai</span>';
       else statusBadge = '<span class="badge badge-warning">Chưa chọn</span>';
 
+      const deckBadge = it.sourceDeckTitle
+        ? '<span class="badge badge-subtle">Đề: ' + QuizParser.escapeHtml(it.sourceDeckTitle) + '</span>'
+        : '';
+
       let optsHtml = '';
       it.options.forEach(function (optText, oIdx) {
         const letter = String.fromCharCode(65 + oIdx);
@@ -1155,8 +1748,9 @@
       card.className = 'review-card';
       card.innerHTML =
         '<div class="flex-between" style="margin-bottom:10px;">' +
-          '<div style="display:flex;gap:8px;align-items:center">' +
+          '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
             '<span class="badge badge-primary">Câu ' + (idx + 1) + (it.code && String(it.code) !== String(idx + 1) ? ' (Mã ' + QuizParser.escapeHtml(it.code) + ')' : '') + '</span>' +
+            deckBadge +
             statusBadge +
           '</div>' +
         '</div>' +
@@ -1187,6 +1781,17 @@
       if (state.activeQuiz) {
         startQuizSession(state.activeQuiz.questions);
       }
+    });
+
+    $('btnRerollFromResult').addEventListener('click', function () {
+      if (!state.activeMixContext) return;
+      const rerolled = buildMixedQuizFromContext(state.activeMixContext);
+      if (!rerolled) return;
+      rerolled.id = state.activeQuiz ? state.activeQuiz.id : rerolled.id;
+      state.activeQuiz = rerolled;
+      saveQuizToLibrary(rerolled);
+      showToast('Đã bốc bộ mới ' + rerolled.questions.length + ' câu từ ' + state.activeMixContext.decks.length + ' đề gốc!');
+      startQuizSession(rerolled.questions);
     });
 
     $('btnRetryWrongOnly').addEventListener('click', function () {
@@ -1228,5 +1833,6 @@
     initQuizPlayerControls();
     initResultControls();
     renderSavedLibrary();
+    renderMixWorkspace();
   });
 })();
